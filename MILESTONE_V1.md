@@ -22,10 +22,52 @@ The full live demo remains a reproducible command for when the RPC is healthy.
 Local verification passed all **80 tests**; the
 [test report](evidence/milestone-v1/local-validation.json) states its mock scope.
 
-Baseline: [`c65c0a5`](https://github.com/ehsandto/proof-of-outcome/commit/c65c0a5819b0d7a6ce0830595be0be4d5c4c35f3).
-The baseline supplied outcome certificates and a boolean success view. It did
-not contain funded agreements, stage budgets, provider acceptance, payment
-credits, deadline recovery or a settlement consumer.
+## Immutable comparison and review provenance
+
+Implementation and evidence head:
+[`2af21e514d02a683a02bdcf9fb42ee311249ad9a`](https://github.com/ehsandto/proof-of-outcome/tree/2af21e514d02a683a02bdcf9fb42ee311249ad9a).
+This October 25 commit contains both contracts, tests, the local test report and
+the partial live-deployment manifest. The later documentation correction does
+not extend the implementation scope being submitted.
+
+Repository baseline:
+[`c65c0a5819b0d7a6ce0830595be0be4d5c4c35f3`](https://github.com/ehsandto/proof-of-outcome/tree/c65c0a5819b0d7a6ce0830595be0be4d5c4c35f3).
+The [exact comparison](https://github.com/ehsandto/proof-of-outcome/compare/c65c0a5819b0d7a6ce0830595be0be4d5c4c35f3...2af21e514d02a683a02bdcf9fb42ee311249ad9a)
+contains three commits and 20 changed files. GitHub's comparison API confirms
+that this baseline is both the base and merge base, with zero commits behind.
+
+This identifies the last pre-milestone repository commit. Its status as the
+commit reviewed for the rewarded Project remains unconfirmed. The public
+project evidence supplies a repository URL without a reviewed SHA, and the
+portal's submission/review records require authentication. Git author and
+committer timestamps cannot independently establish what a steward reviewed.
+The steward should confirm the archived reviewed SHA before treating this
+comparison as the rewarded-base comparison. If that SHA differs, regenerate
+the comparison from that exact commit to the same fixed implementation head.
+
+There are three earlier commits in the repository's current history:
+
+| Commit | Registry SHA-256 | Staged escrow contract |
+| --- | --- | --- |
+| `da1c9e191b2fadce17cd94a1e101f7010b6b6b1f` | `afd82e6a571d83c712fabb52e76394169850ee9ceceba2b01639be677561e25f` | Absent |
+| `a3b3a99f1f6ed70db556b8a417a8b898556ee840` | `afd82e6a571d83c712fabb52e76394169850ee9ceceba2b01639be677561e25f` | Absent |
+| `c65c0a5819b0d7a6ce0830595be0be4d5c4c35f3` | `afd82e6a571d83c712fabb52e76394169850ee9ceceba2b01639be677561e25f` | Absent |
+
+These hashes were recomputed from Git blobs. They match the source hash in the
+[historical deployment record](https://github.com/ehsandto/proof-of-outcome/blob/c65c0a5819b0d7a6ce0830595be0be4d5c4c35f3/DEPLOYMENT_EVIDENCE.md).
+This links the baseline registry source to that deployment record, while the
+portal review-commit identity still requires confirmation.
+
+The milestone adds the 329-line staged escrow consumer, finalized-certificate
+settlement gates, budgets and credits, deadlines, and full-body evidence hashing.
+The earlier outcome-certificate registry, historical deployment and two 4x4
+proof matrices are existing work excluded from the milestone's novelty claim.
+
+Immutable implementation evidence:
+
+- [Deployment manifest](https://github.com/ehsandto/proof-of-outcome/blob/2af21e514d02a683a02bdcf9fb42ee311249ad9a/deployments/escrow-studio-next.json)
+- [Local test report and scope](https://github.com/ehsandto/proof-of-outcome/blob/2af21e514d02a683a02bdcf9fb42ee311249ad9a/evidence/milestone-v1/local-validation.json)
+- [Staged escrow source](https://github.com/ehsandto/proof-of-outcome/blob/2af21e514d02a683a02bdcf9fb42ee311249ad9a/contracts/agent_escrow.py)
 
 ## New workflow
 
