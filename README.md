@@ -40,6 +40,13 @@ path, test scope and deployment evidence. Studio balances are simulated;
 external EVM payout delivery is a separate transaction and is not claimed by a
 withdrawal credit or an emitted payout request.
 
+## Milestone v2: bilateral escrow closeouts
+
+The client and provider can end an active agreement early with an onchain split
+of its remaining budget. The offer identifies the exact stage and balance. Both
+wallets must authorize the same offer. See [MILESTONE_V2.md](MILESTONE_V2.md)
+for the workflow, test scope and review baseline.
+
 ## Historical StudioNet deployment (pre-milestone source)
 
 - Contract: [`0x8175264B473186ed62C6d9c48b7F3C2598543E78`](https://explorer-studio.genlayer.com/address/0x8175264B473186ed62C6d9c48b7F3C2598543E78)

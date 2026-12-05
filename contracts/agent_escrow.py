@@ -27,6 +27,7 @@ class Agreement:
     next_stage: u32
     remaining: u256
     grace_seconds: u32
+    closeout_nonce: u64
 
 
 @allow_storage
@@ -52,6 +53,18 @@ class PayoutRequest:
     amount: u256
 
 
+@allow_storage
+@dataclass
+class Closeout:
+    proposer: Address
+    next_stage: u32
+    locked_amount: u256
+    provider_amount: u256
+    expires_at: u64
+    accepted_at: u64
+    status: str
+
+
 class AgentEscrow(gl.Contract):
     """Staged native-GEN escrow consuming a fixed ProofOfOutcome deployment.
 
@@ -70,6 +83,7 @@ class AgentEscrow(gl.Contract):
     total_credits: u256
     total_payout_requested: u256
     payout_count: u64
+    closeouts: TreeMap[str, Closeout]
 
     def __init__(self, proof_registry: str) -> None:
         registry = Address(proof_registry)
@@ -138,6 +152,7 @@ class AgentEscrow(gl.Contract):
         self.agreements[aid] = Agreement(
             client=gl.message.sender_address, provider=agent, status="FUNDED",
             stage_count=u32(len(items)), next_stage=u32(0), remaining=u256(total), grace_seconds=u32(grace_seconds),
+            closeout_nonce=u64(0),
         )
         self.agreement_exists[aid] = True
         self.total_funded += u256(total)
@@ -231,6 +246,59 @@ class AgentEscrow(gl.Contract):
         self._refund(aid, agreement)
 
     @gl.public.write
+    def propose_closeout(self, agreement_id: str, expected_stage: int, expected_nonce: int,
+                         provider_amount: int, expires_at: int) -> int:
+        aid = self._id(agreement_id)
+        agreement = self._agreement(aid)
+        sender = gl.message.sender_address
+        if agreement.status != "ACTIVE" or sender not in (agreement.client, agreement.provider):
+            raise gl.vm.UserError("EXPECTED: active agreement party required")
+        if expected_stage != agreement.next_stage or expected_nonce != agreement.closeout_nonce:
+            raise gl.vm.UserError("EXPECTED: closeout terms changed")
+        if provider_amount < 0 or provider_amount > agreement.remaining:
+            raise gl.vm.UserError("EXPECTED: invalid closeout split")
+        stage = self.stages[self._key(aid, agreement.next_stage)]
+        if not self._now() < expires_at <= stage.deadline + agreement.grace_seconds:
+            raise gl.vm.UserError("EXPECTED: closeout expiry outside settlement window")
+        agreement.closeout_nonce += u64(1)
+        nonce = int(agreement.closeout_nonce)
+        self.closeouts[self._key(aid, nonce)] = Closeout(
+            proposer=sender, next_stage=agreement.next_stage, locked_amount=agreement.remaining,
+            provider_amount=u256(provider_amount), expires_at=u64(expires_at),
+            accepted_at=u64(0), status="OPEN",
+        )
+        self.agreements[aid] = agreement
+        return nonce
+
+    @gl.public.write
+    def accept_closeout(self, agreement_id: str, nonce: int) -> None:
+        aid = self._id(agreement_id)
+        agreement = self._agreement(aid)
+        offer = self._closeout(aid, agreement, nonce)
+        sender = gl.message.sender_address
+        if sender not in (agreement.client, agreement.provider) or sender == offer.proposer:
+            raise gl.vm.UserError("EXPECTED: closeout counterparty required")
+        now = self._now()
+        if self._closeout_status(agreement, nonce, offer, now) != "OPEN":
+            raise gl.vm.UserError("EXPECTED: closeout offer is no longer open")
+        offer.accepted_at = u64(now)
+        offer.status = "ACCEPTED"
+        self.closeouts[self._key(aid, nonce)] = offer
+        self._close_remaining(aid, agreement, "CLOSED_BY_AGREEMENT", offer.provider_amount)
+
+    @gl.public.write
+    def withdraw_closeout(self, agreement_id: str, nonce: int) -> None:
+        aid = self._id(agreement_id)
+        agreement = self._agreement(aid)
+        offer = self._closeout(aid, agreement, nonce)
+        if gl.message.sender_address != offer.proposer:
+            raise gl.vm.UserError("EXPECTED: closeout proposer required")
+        if self._closeout_status(agreement, nonce, offer, self._now()) != "OPEN":
+            raise gl.vm.UserError("EXPECTED: closeout offer is no longer open")
+        offer.status = "WITHDRAWN"
+        self.closeouts[self._key(aid, nonce)] = offer
+
+    @gl.public.write
     def withdraw(self) -> None:
         recipient = gl.message.sender_address
         amount = self.credits.get(recipient, u256(0))
@@ -248,6 +316,19 @@ class AgentEscrow(gl.Contract):
     @gl.public.view
     def get_agreement(self, agreement_id: str) -> Agreement:
         return self._agreement(self._id(agreement_id))
+
+    @gl.public.view
+    def get_closeout(self, agreement_id: str, nonce: int) -> dict:
+        aid = self._id(agreement_id)
+        agreement = self._agreement(aid)
+        offer = self._closeout(aid, agreement, nonce)
+        return {
+            "proposer": offer.proposer, "next_stage": int(offer.next_stage),
+            "locked_amount": int(offer.locked_amount), "provider_amount": int(offer.provider_amount),
+            "client_amount": int(offer.locked_amount - offer.provider_amount),
+            "expires_at": int(offer.expires_at), "accepted_at": int(offer.accepted_at),
+            "status": self._closeout_status(agreement, nonce, offer, self._now()),
+        }
 
     @gl.public.view
     def get_stage(self, agreement_id: str, index: int) -> Stage:
@@ -295,17 +376,38 @@ class AgentEscrow(gl.Contract):
         self.total_credits += amount
 
     def _refund(self, aid: str, agreement: Agreement) -> None:
+        self._close_remaining(aid, agreement, "REFUNDED", u256(0))
+
+    def _close_remaining(self, aid: str, agreement: Agreement, status: str, provider_amount: u256) -> None:
         amount = agreement.remaining
         for index in range(int(agreement.next_stage), int(agreement.stage_count)):
             key = self._key(aid, index)
             stage = self.stages[key]
-            stage.status = "REFUNDED"
+            stage.status = status
             self.stages[key] = stage
         agreement.remaining = u256(0)
-        agreement.status = "REFUNDED"
+        agreement.status = status
         self.agreements[aid] = agreement
         self.total_locked -= amount
-        self._credit(agreement.client, amount)
+        if provider_amount:
+            self._credit(agreement.provider, provider_amount)
+        if amount > provider_amount:
+            self._credit(agreement.client, amount - provider_amount)
+
+    def _closeout(self, aid: str, agreement: Agreement, nonce: int) -> Closeout:
+        if nonce < 1 or nonce > agreement.closeout_nonce:
+            raise gl.vm.UserError("EXPECTED: unknown closeout")
+        return self.closeouts[self._key(aid, nonce)]
+
+    def _closeout_status(self, agreement: Agreement, nonce: int, offer: Closeout, now: int) -> str:
+        if offer.status != "OPEN":
+            return offer.status
+        if (agreement.status != "ACTIVE" or nonce != agreement.closeout_nonce
+                or offer.next_stage != agreement.next_stage or offer.locked_amount != agreement.remaining):
+            return "STALE"
+        if now >= offer.expires_at:
+            return "EXPIRED"
+        return "OPEN"
 
     def _agreement(self, aid: str) -> Agreement:
         if not self.agreement_exists.get(aid, False):

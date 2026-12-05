@@ -414,3 +414,166 @@ def test_inconsistent_success_certificate_cannot_earn_credit(world, field, value
     assert world.esc("credit_of", [PROVIDER]) == 0
     assert world.esc("accounting")["locked"] == 10
     world.invariant()
+
+
+@pytest.mark.parametrize("proposer,acceptor,split", [
+    (CLIENT, PROVIDER, 7), (PROVIDER, CLIENT, 7),
+    (CLIENT, PROVIDER, 0), (PROVIDER, CLIENT, 20),
+])
+def test_closeout_splits_only_unearned_funds(world, proposer, acceptor, split):
+    world.ready()
+    world.esc("release_stage", ["job"], STRANGER)
+    earned = world.esc("get_stage", ["job", 0])
+    assert earned["evidence_fingerprint"]
+    nonce = world.esc("propose_closeout", ["job", 1, 0, split, NOW + 60], proposer)
+    assert nonce == 1
+    assert world.esc("get_closeout", ["job", nonce])["status"] == "OPEN"
+    assert world.esc("credit_of", [PROVIDER]) == 10
+    assert world.esc("credit_of", [CLIENT]) == 0
+    assert world.esc("accounting")["locked"] == 20
+    world.invariant()
+
+    world.warp(NOW + 1)
+    world.esc("accept_closeout", ["job", nonce], acceptor)
+    receipt = world.esc("get_closeout", ["job", nonce])
+    assert str(receipt.pop("proposer")) == proposer
+    assert receipt == {
+        "next_stage": 1, "locked_amount": 20,
+        "provider_amount": split, "client_amount": 20 - split,
+        "expires_at": NOW + 60, "accepted_at": NOW + 1, "status": "ACCEPTED",
+    }
+    assert world.esc("credit_of", [PROVIDER]) == 10 + split
+    assert world.esc("credit_of", [CLIENT]) == 20 - split
+    assert world.esc("get_stage", ["job", 0]) == earned
+    assert world.esc("get_stage", ["job", 1])["status"] == "CLOSED_BY_AGREEMENT"
+    assert world.esc("get_stage", ["job", 1])["evidence_fingerprint"] == ""
+    assert world.esc("get_agreement", ["job"])["status"] == "CLOSED_BY_AGREEMENT"
+    assert world.esc("accounting")["locked"] == 0
+    assert world.messages == []
+    world.invariant()
+
+    with pytest.raises(Exception, match="no longer open"):
+        world.esc("accept_closeout", ["job", nonce], acceptor)
+    with pytest.raises(Exception, match="not active"):
+        world.esc("release_stage", ["job"], STRANGER)
+    with pytest.raises(Exception, match="refundable agreement"):
+        world.esc("refund_expired", ["job"], STRANGER)
+    world.esc("withdraw", sender=PROVIDER)
+    assert len(world.messages) == 1
+    assert world.esc("accounting")["payout_requested"] == 10 + split
+    world.invariant()
+
+
+def test_closeout_requires_two_current_agreement_parties(world):
+    world.fund()
+    with pytest.raises(Exception, match="active agreement party"):
+        world.esc("propose_closeout", ["job", 0, 0, 7, NOW + 60])
+    world.accept()
+    with pytest.raises(Exception, match="active agreement party"):
+        world.esc("propose_closeout", ["job", 0, 0, 7, NOW + 60], STRANGER)
+    world.esc("propose_closeout", ["job", 0, 0, 7, NOW + 60])
+    for sender in (CLIENT, STRANGER):
+        with pytest.raises(Exception, match="counterparty"):
+            world.esc("accept_closeout", ["job", 1], sender)
+    for sender in (PROVIDER, STRANGER):
+        with pytest.raises(Exception, match="proposer"):
+            world.esc("withdraw_closeout", ["job", 1], sender)
+    assert world.esc("accounting")["locked"] == 30
+    world.invariant()
+
+
+@pytest.mark.parametrize("stage,nonce,split,expiry,error", [
+    (1, 0, 7, NOW + 60, "terms changed"),
+    (0, 1, 7, NOW + 60, "terms changed"),
+    (0, 0, -1, NOW + 60, "split"),
+    (0, 0, 31, NOW + 60, "split"),
+    (0, 0, 7, NOW, "expiry"),
+    (0, 0, 7, DEADLINE + GRACE + 1, "expiry"),
+])
+def test_invalid_closeout_proposal_preserves_budget_and_nonce(world, stage, nonce, split, expiry, error):
+    world.fund()
+    world.accept()
+    with pytest.raises(Exception, match=error):
+        world.esc("propose_closeout", ["job", stage, nonce, split, expiry])
+    assert world.esc("get_agreement", ["job"])["closeout_nonce"] == 0
+    assert world.esc("accounting")["locked"] == 30
+    world.invariant()
+
+
+def test_counteroffers_preserve_original_terms_and_block_stale_acceptance(world):
+    world.fund()
+    world.accept()
+    world.esc("propose_closeout", ["job", 0, 0, 7, NOW + 60])
+    world.esc("propose_closeout", ["job", 0, 1, 11, NOW + 60], PROVIDER)
+    with pytest.raises(Exception, match="terms changed"):
+        world.esc("propose_closeout", ["job", 0, 1, 9, NOW + 60])
+    with pytest.raises(Exception, match="no longer open"):
+        world.esc("accept_closeout", ["job", 1], PROVIDER)
+    original = world.esc("get_closeout", ["job", 1])
+    assert (original["provider_amount"], original["status"]) == (7, "STALE")
+    world.esc("accept_closeout", ["job", 2], CLIENT)
+    assert world.esc("get_closeout", ["job", 2])["status"] == "ACCEPTED"
+    assert world.esc("credit_of", [PROVIDER]) == 11
+    world.invariant()
+
+
+def test_withdrawn_offer_remains_auditable_without_freezing_release(world):
+    world.ready()
+    world.esc("propose_closeout", ["job", 0, 0, 7, NOW + 60])
+    world.esc("withdraw_closeout", ["job", 1])
+    with pytest.raises(Exception, match="no longer open"):
+        world.esc("accept_closeout", ["job", 1], PROVIDER)
+    world.esc("release_stage", ["job"], STRANGER)
+    assert world.esc("get_closeout", ["job", 1])["status"] == "WITHDRAWN"
+    assert world.esc("credit_of", [PROVIDER]) == 10
+    world.invariant()
+
+
+def test_release_invalidates_old_split_without_requiring_offer_withdrawal(world):
+    world.ready()
+    world.esc("propose_closeout", ["job", 0, 0, 7, NOW + 60])
+    world.esc("release_stage", ["job"], STRANGER)
+    assert world.esc("get_closeout", ["job", 1])["status"] == "STALE"
+    with pytest.raises(Exception, match="no longer open"):
+        world.esc("accept_closeout", ["job", 1], PROVIDER)
+    with pytest.raises(Exception, match="terms changed"):
+        world.esc("propose_closeout", ["job", 0, 1, 7, NOW + 60])
+    assert world.esc("propose_closeout", ["job", 1, 1, 7, NOW + 60]) == 2
+    world.esc("accept_closeout", ["job", 2], PROVIDER)
+    assert world.esc("credit_of", [PROVIDER]) == 17
+    world.invariant()
+
+
+@pytest.mark.parametrize("offset", [-1, 0])
+def test_closeout_and_expiry_refund_at_settlement_boundary(world, offset):
+    world.fund()
+    world.accept()
+    world.esc("propose_closeout", ["job", 0, 0, 7, DEADLINE + GRACE])
+    world.warp(DEADLINE + GRACE + offset)
+    if offset == -1:
+        with pytest.raises(Exception, match="settlement window still open"):
+            world.esc("refund_expired", ["job"], STRANGER)
+        world.esc("accept_closeout", ["job", 1], PROVIDER)
+        assert world.esc("credit_of", [PROVIDER]) == 7
+    else:
+        assert world.esc("get_closeout", ["job", 1])["status"] == "EXPIRED"
+        with pytest.raises(Exception, match="no longer open"):
+            world.esc("accept_closeout", ["job", 1], PROVIDER)
+        world.esc("refund_expired", ["job"], STRANGER)
+        assert world.esc("credit_of", [CLIENT]) == 30
+        assert world.esc("credit_of", [PROVIDER]) == 0
+    world.invariant()
+
+
+def test_offer_scope_is_agreement_specific(world):
+    world.fund()
+    world.accept()
+    world.fund(aid="other")
+    world.accept(aid="other")
+    world.esc("propose_closeout", ["job", 0, 0, 7, NOW + 60])
+    with pytest.raises(Exception, match="unknown closeout"):
+        world.esc("accept_closeout", ["other", 1], PROVIDER)
+    world.esc("accept_closeout", ["job", 1], PROVIDER)
+    assert world.esc("get_agreement", ["other"])["remaining"] == 30
+    assert world.esc("accounting")["locked"] == 30
+    world.invariant()
